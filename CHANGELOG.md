@@ -1,5 +1,12 @@
 # Wonderdesk Apphub changelog
 
+## v0.9.0
+
+- An app that couldn't be checked no longer says "Up to date". It shows its version and that the check failed
+- **Checking for updates says what it is doing.** It names the apps it is waiting for and what each request is at (asking GitHub, reading the answer, trying again). Tap Details for every app: the version found, how long it took, how much was read, or why it failed
+- **No more hanging on the last app.** Once every app was checked it still waited, up to 8 seconds and without saying so, for app icons that were downloading one after another. Icons now load on their own afterwards
+- When GitHub limits requests the count no longer stops partway: apps that were skipped are counted and say why
+
 ## v0.8.6
 
 - Double-tap a word in any text box to select it, like everywhere else on the phone. Before, a double tap only moved the cursor

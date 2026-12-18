@@ -75,6 +75,9 @@ object Hub {
     var installed by mutableStateOf<Map<String, String>>(emptyMap())   // pkg -> versionName
     var checking by mutableStateOf(false)
     var checkedCount by mutableIntStateOf(0)
+    /** Every step of the current or last check, by app, in the order they started. */
+    val steps = mutableStateMapOf<String, CheckStep>()
+    val stepOrder = mutableStateListOf<String>()
     var failures by mutableStateOf<Map<String, String>>(emptyMap())
     var notice by mutableStateOf<String?>(null)
     val jobs = mutableStateMapOf<String, Job>()
@@ -101,10 +104,12 @@ object Hub {
 
     fun check(context: Context, force: Boolean, toast: (String) -> Unit = {}) {
         if (checking) return
-        checking = true; checkedCount = 0
+        checking = true; checkedCount = 0; steps.clear(); stepOrder.clear()
         scope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                checkReleases(context.applicationContext, force) { _, _ -> scope.launch(Dispatchers.Main) { checkedCount++ } }
+                checkReleases(context.applicationContext, force,
+                    onStep = { s -> scope.launch(Dispatchers.Main) { if (s.key !in steps) stepOrder.add(s.key); if (steps[s.key]?.finished != true) steps[s.key] = s } },
+                    onEach = { _, _ -> scope.launch(Dispatchers.Main) { checkedCount++ } })
             }
             releases = outcome.releases
             failures = outcome.failures
@@ -171,6 +176,13 @@ object Hub {
 }
 
 enum class Status { NotInstalled, Update, Current }
+
+/** Why we can't say whether this app is on its newest version, or null when we can. */
+private fun unknownReason(e: SuiteEntry): String? = when {
+    e.pkg in Hub.failures -> "couldn't check for a newer one"
+    Hub.releases[e.pkg] == null -> if (Hub.checking) "checking" else "not checked yet"
+    else -> null
+}
 
 @Composable
 fun suiteIcon(e: SuiteEntry): ImageBitmap {
@@ -337,15 +349,33 @@ fun AppHub(startTab: String?) {
 private fun StatusLine() {
     val p = wonderPalette()
     val text = when {
-        Hub.checking -> "Checking… ${Hub.checkedCount} of ${SUITE_ENTRIES.size}"
+        Hub.checking -> "${Hub.checkedCount} of ${SUITE_ENTRIES.size} checked"
         Hub.lastChecked == 0L -> "Not checked yet"
         else -> "Checked " + relativeTime(Hub.lastChecked).replaceFirstChar { it.lowercase() }
     }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 6.dp)) {
+    var details by rememberSaveable { mutableStateOf(false) }
+    val busy = Hub.stepOrder.mapNotNull { Hub.steps[it] }.filter { !it.finished }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable(enabled = Hub.steps.isNotEmpty()) { details = !details }.padding(horizontal = 6.dp, vertical = 4.dp)) {
         if (Hub.checking) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = p.accent)
         else Icon(WonderIcons.CheckCircle, null, Modifier.size(16.dp), tint = if (Hub.failures.isEmpty()) p.success else p.warning)
         Spacer(Modifier.width(6.dp))
-        Text(text + if (!Hub.checking && Hub.failures.isNotEmpty()) " · ${Hub.failures.size} couldn't be checked" else "", style = MaterialTheme.typography.bodySmall, color = p.secondaryText)
+        Text(text + if (!Hub.checking && Hub.failures.isNotEmpty()) " · ${Hub.failures.size} couldn't be checked" else "", style = MaterialTheme.typography.bodySmall, color = p.secondaryText, modifier = Modifier.weight(1f))
+        if (Hub.steps.isNotEmpty()) {
+            Text(if (details) "Hide details" else "Details", style = MaterialTheme.typography.bodySmall, color = p.accent)
+            Icon(if (details) WonderIcons.ExpandLess else WonderIcons.ExpandMore, null, Modifier.size(16.dp), tint = p.accent)
+        }
+    }
+    // What it is waiting for, by name, even with the details closed.
+    if (Hub.checking && !details && busy.isNotEmpty()) Text("${busy.first().name}: ${busy.first().text}" + if (busy.size > 1) " · and ${busy.drop(1).joinToString { it.name }}" else "",
+        Modifier.padding(start = 26.dp, end = 6.dp), style = MaterialTheme.typography.bodySmall, color = p.secondaryText, maxLines = 2)
+    if (details) Column(Modifier.fillMaxWidth().padding(start = 26.dp, end = 6.dp, top = 4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Hub.stepOrder.mapNotNull { Hub.steps[it] }.forEach { s ->
+            Row {
+                Text(s.name, Modifier.width(104.dp), style = MaterialTheme.typography.bodySmall, color = p.text, maxLines = 1)
+                Text(s.text + if (s.finished && s.ms >= 100) " · %.1f s".format(s.ms / 1000f) else "", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = if (s.failed) p.warning else if (s.finished) p.secondaryText else p.accent)
+            }
+        }
     }
 }
 
@@ -364,8 +394,7 @@ private fun ActionButton(e: SuiteEntry, toast: (String) -> Unit) {
             Status.NotInstalled -> PillButton("Install", true) { Hub.install(context, listOf(e), toast) }
             Status.Update -> PillButton("Update", true) { Hub.install(context, listOf(e), toast) }
             Status.Current -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(WonderIcons.CheckCircle, "Up to date", tint = Color(0xFF2E9E44), modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(6.dp))
+                if (unknownReason(e) == null) { Icon(WonderIcons.CheckCircle, "Up to date", tint = Color(0xFF2E9E44), modifier = Modifier.size(22.dp)); Spacer(Modifier.width(6.dp)) }
                 PillButton("Open", false, enabled = e.pkg != context.packageName) {
                     context.packageManager.getLaunchIntentForPackage(e.pkg)?.let { context.launchSafely(it, toast) }
                 }
@@ -402,10 +431,10 @@ private fun SuiteRow(e: SuiteEntry, modifier: Modifier, onOpen: () -> Unit) {
             Text(e.tagline, style = MaterialTheme.typography.bodySmall, color = p.secondaryText, maxLines = 3, overflow = TextOverflow.Ellipsis)
             val v = when (Hub.status(e)) {
                 Status.Update -> "$have → ${rel?.version}"
-                Status.Current -> "Up to date · $have"
+                Status.Current -> unknownReason(e)?.let { "Version $have · $it" } ?: "Up to date · $have"
                 Status.NotInstalled -> rel?.let { "Version ${it.version}" } ?: ""
             }
-            if (v.isNotEmpty()) Text(v, style = MaterialTheme.typography.labelSmall, color = when (Hub.status(e)) { Status.Update -> p.accent; Status.Current -> Color(0xFF2E9E44); else -> p.secondaryText })
+            if (v.isNotEmpty()) Text(v, style = MaterialTheme.typography.labelSmall, color = when (Hub.status(e)) { Status.Update -> p.accent; Status.Current -> if (unknownReason(e) == null) Color(0xFF2E9E44) else p.secondaryText; else -> p.secondaryText })
         }
         Spacer(Modifier.width(8.dp))
         ActionButton(e, toast)
@@ -464,7 +493,7 @@ private fun UpdatesTab(updates: List<SuiteEntry>, open: (SuiteEntry) -> Unit) {
     val context = LocalContext.current
     val toast = LocalToast.current
     val p = wonderPalette()
-    val current = SUITE_ENTRIES.filter { Hub.status(it) == Status.Current }
+    val current = SUITE_ENTRIES.filter { Hub.status(it) == Status.Current && unknownReason(it) == null }
     LazyColumn(Modifier.fillMaxSize(), state = rememberTabTopList(), contentPadding = PaddingValues(16.dp)) {
         item {
             StatusLine()
@@ -473,8 +502,8 @@ private fun UpdatesTab(updates: List<SuiteEntry>, open: (SuiteEntry) -> Unit) {
         if (updates.isEmpty()) item {
             Panel {
                 EmptyState(
-                    if (Hub.checking) "Checking for updates…" else "You're up to date",
-                    if (Hub.checking) "Looking at each app's latest release." else "Every installed Wonderdesk app is on its newest version.",
+                    if (Hub.checking) "Checking for updates" else if (Hub.lastChecked == 0L) "Not checked yet" else if (Hub.failures.isNotEmpty()) "No updates found" else "You're up to date",
+                    if (Hub.checking) "Reading each app's release list on GitHub. Details above shows every request." else if (Hub.lastChecked == 0L) "Tap the arrow at the top to check now." else if (Hub.failures.isNotEmpty()) "${Hub.failures.size} of ${SUITE_ENTRIES.size} couldn't be checked, with the reason below." else "Every installed Wonderdesk app is on its newest version.",
                     icon = WonderIcons.CheckCircle
                 )
             }

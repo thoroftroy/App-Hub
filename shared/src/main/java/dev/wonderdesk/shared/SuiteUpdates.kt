@@ -230,17 +230,24 @@ private fun retryAfter(c: HttpURLConnection): Long {
  * GET with redirects followed by hand (so cross-host hops keep working on every Android version).
  * Rate limiting is reported, never hammered: 403/429 stop immediately. Network blips get one retry.
  */
-private fun fetchText(url: String): String {
+private fun fetchText(url: String, say: (String) -> Unit = {}): String {
     var lastError: IOException? = null
     repeat(2) { attempt ->
         var current = url
         try {
             repeat(5) {
+                val host = URL(current).host
+                say("Asking $host")
                 val c = open(current)
                 try {
                     val code = c.responseCode
                     when {
-                        code in 200..299 -> return c.inputStream.bufferedReader().use { it.readText() }
+                        code in 200..299 -> {
+                            say("$host answered $code, reading the reply")
+                            val bytes = c.inputStream.use { it.readBytes() }
+                            say("Read ${formatBytes(bytes.size.toLong())} from $host")
+                            return String(bytes, Charsets.UTF_8)
+                        }
                         code in 300..399 -> current = URL(URL(current), c.getHeaderField("Location") ?: throw IOException("GitHub sent a redirect without a target.")).toString()
                         code == 403 || code == 429 -> throw RateLimitedException(retryAfter(c))
                         code == 404 -> throw NotFoundException("Not found on GitHub.")
@@ -253,7 +260,7 @@ private fun fetchText(url: String): String {
         } catch (e: NotFoundException) { throw e
         } catch (e: IOException) {
             lastError = e
-            if (attempt == 0) Thread.sleep(1500)
+            if (attempt == 0) { say("${friendlyNetwork(e)} Trying once more"); Thread.sleep(1500) }
         }
     }
     throw IOException(friendlyNetwork(lastError))
@@ -267,8 +274,8 @@ private fun friendlyNetwork(e: Exception?): String = when (e) {
 }
 
 /** Newest release or pre-release. Throws with a user-readable message on failure. */
-fun fetchLatestRelease(repo: String): SuiteRelease {
-    val xml = try { fetchText("https://github.com/$SUITE_GITHUB_OWNER/$repo/releases.atom") }
+fun fetchLatestRelease(repo: String, say: (String) -> Unit = {}): SuiteRelease {
+    val xml = try { fetchText("https://github.com/$SUITE_GITHUB_OWNER/$repo/releases.atom", say) }
               catch (e: NotFoundException) { throw NotFoundException("$repo has no public releases page yet.") }
     return parseAtomFeed(xml, repo) ?: throw NotFoundException("$repo has no releases yet.")
 }
@@ -389,29 +396,43 @@ fun installApk(context: Context, file: File) {
  * Checks every suite app one at a time with a short pause, so GitHub never sees a burst.
  * Fresh cached answers (under [maxAgeMs]) are reused. Stops early and keeps the cache if rate limited.
  */
-fun checkReleases(context: Context, force: Boolean, maxAgeMs: Long = 20 * 60_000L, onEach: (SuiteEntry, SuiteRelease?) -> Unit = { _, _ -> }): CheckOutcome {
+fun checkReleases(context: Context, force: Boolean, maxAgeMs: Long = 20 * 60_000L, onStep: (CheckStep) -> Unit = {}, onEach: (SuiteEntry, SuiteRelease?) -> Unit = { _, _ -> }): CheckOutcome {
     SuiteCatalog.load(context)
-    // The live app list and the releases are fetched together, not one after the other.
-    val listJob = Thread { SuiteCatalog.refresh(context); SuiteCatalog.refreshIcons(context) }.also { it.start() }
+    // The live app list and the releases are fetched together, not one after the other. The icons are only decoration: they load on
+    // their own afterwards. Waiting for them (one download per app, in a row) is what used to hold the check at its last app.
+    onStep(CheckStep(APP_LIST, "App list", "Asking for the current list of apps"))
+    val listJob = Thread {
+        SuiteCatalog.refresh(context)
+        onStep(CheckStep(APP_LIST, "App list", "${SUITE_ENTRIES.size} apps in the list", finished = true))
+    }.also { it.start() }
+    Thread { runCatching { listJob.join(); SuiteCatalog.refreshIcons(context) } }.apply { isDaemon = true; name = "suite-icons"; start() }
     val found = java.util.concurrent.ConcurrentHashMap<String, SuiteRelease>()
     val failed = java.util.concurrent.ConcurrentHashMap<String, String>()
     val limitBox = java.util.concurrent.atomic.AtomicReference<RateLimitedException?>(null)
     val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
     fun one(e: SuiteEntry) {
+        val began = System.currentTimeMillis()
+        fun say(text: String, finished: Boolean = false, failed: Boolean = false) = onStep(CheckStep(e.pkg, e.name, text, finished, failed, System.currentTimeMillis() - began))
         val cached = cachedRelease(context, e.pkg)
         val age = System.currentTimeMillis() - cachedAt(context, e.pkg)
-        if (!force && cached != null && age < maxAgeMs) { found[e.pkg] = cached; onEach(e, cached); return }
-        if (limitBox.get() != null) { cached?.let { found[e.pkg] = it }; return }
+        if (!force && cached != null && age < maxAgeMs) {
+            found[e.pkg] = cached; say("${cached.version}, checked ${age / 60_000} min ago", finished = true); onEach(e, cached); return
+        }
+        if (limitBox.get() != null) { cached?.let { found[e.pkg] = it }; say("Skipped: GitHub is limiting requests", finished = true, failed = true); onEach(e, cached); return }
         try {
-            val rel = fetchLatestRelease(e.repo)
+            val rel = fetchLatestRelease(e.repo) { say(it) }
             cacheRelease(context, e.pkg, rel)
             found[e.pkg] = rel
+            say("Newest is ${rel.version}", finished = true)
             onEach(e, rel)
         } catch (ex: RateLimitedException) {
             limitBox.set(ex)
             cached?.let { found[e.pkg] = it }
+            say(ex.message ?: "GitHub is limiting requests", finished = true, failed = true)
+            onEach(e, cached)
         } catch (ex: Exception) {
             failed[e.pkg] = ex.message ?: "Couldn't check."
+            say(ex.message ?: "Couldn't check", finished = true, failed = true)
             cached?.let { found[e.pkg] = it }
             onEach(e, cached)
         }
@@ -422,12 +443,17 @@ fun checkReleases(context: Context, force: Boolean, maxAgeMs: Long = 20 * 60_000
     fun submit(list: List<SuiteEntry>) { for (e in list) if (done.add(e.pkg)) jobs.add(pool.submit { one(e) }) }
     submit(SUITE_ENTRIES)
     runCatching { listJob.join(8000) }
+    if (listJob.isAlive) onStep(CheckStep(APP_LIST, "App list", "No answer in 8 seconds, using the saved list", finished = true, failed = true))
     submit(SUITE_ENTRIES)
     for (j in jobs) runCatching { j.get() }
     pool.shutdown()
     prefs(context).edit().putLong(LAST_CHECK_KEY, System.currentTimeMillis()).apply()
     return CheckOutcome(found.toMap(), failed.toMap(), limitBox.get()?.message)
 }
+
+/** What the check is doing for one app right now, in words, so the screen never just says "checking". */
+data class CheckStep(val key: String, val name: String, val text: String, val finished: Boolean = false, val failed: Boolean = false, val ms: Long = 0L)
+const val APP_LIST = "app-list"
 
 data class CheckOutcome(val releases: Map<String, SuiteRelease>, val failures: Map<String, String>, val rateLimitMessage: String?)
 
