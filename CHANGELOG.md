@@ -1,5 +1,9 @@
 # Wonderdesk Apphub changelog
 
+## v0.9.1
+
+- **Every question and name box follows your look.** Many of them had stock purple buttons, and stayed light in the dark looks
+
 ## v0.9.0
 
 - An app that couldn't be checked no longer says "Up to date". It shows its version and that the check failed
