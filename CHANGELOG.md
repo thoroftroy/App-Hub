@@ -1,5 +1,10 @@
 # Wonderdesk Apphub changelog
 
+## v0.10.0
+
+- **Fewer “Scan app” questions while updating.** They come from Google Play Protect, once for every new version of every app, and only you can pause them. Before a round of updates App Hub now offers to open the right page first, then updates everything in one go, and reminds you afterwards to switch Play Protect on again
+- You can turn that offer off, or update anyway
+
 ## v0.9.1
 
 - **Every question and name box follows your look.** Many of them had stock purple buttons, and stayed light in the dark looks

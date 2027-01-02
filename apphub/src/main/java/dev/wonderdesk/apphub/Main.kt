@@ -80,6 +80,8 @@ object Hub {
     val stepOrder = mutableStateListOf<String>()
     var failures by mutableStateOf<Map<String, String>>(emptyMap())
     var notice by mutableStateOf<String?>(null)
+    /** Updates waiting for the question about Play Protect. */
+    var asking by mutableStateOf<List<SuiteEntry>>(emptyList())
     val jobs = mutableStateMapOf<String, Job>()
     /** Downloaded APKs waiting for the user to confirm, installed one at a time on resume. */
     val queue = ArrayDeque<Pair<SuiteEntry, File>>()
@@ -126,12 +128,15 @@ object Hub {
         }
     }
 
-    fun install(context: Context, entries: List<SuiteEntry>, toast: (String) -> Unit) {
+    fun install(context: Context, entries: List<SuiteEntry>, toast: (String) -> Unit, asked: Boolean = false) {
         if (!canInstallPackages(context)) {
             notice = "install-permission"
             return
         }
         val todo = entries.filter { jobs[it.pkg] == null }
+        if (todo.isEmpty()) return
+        // Not again while a round is going on, and not right after you paused it.
+        if (!asked && jobs.isEmpty() && !PlayProtect.remind && PlayProtect.ask(context) && PlayProtect.present(context) && !PlayProtect.off(context)) { asking = todo; return }
         todo.forEach { jobs[it.pkg] = Job.Waiting }
         scope.launch {
             for (e in todo) {
@@ -169,8 +174,11 @@ object Hub {
     }
 
     /** Called on resume: picks up installs that finished while Apphub was in the background, and checks for updates if the last check is a while ago. */
-    fun onResume(context: Context, @Suppress("UNUSED_PARAMETER") toast: (String) -> Unit) {
+    fun onResume(context: Context, toast: (String) -> Unit) {
         refreshInstalled(context)
+        PlayProtect.refresh(context)
+        // Back from switching the scanning off: the updates you asked for start by themselves.
+        if (asking.isNotEmpty() && PlayProtect.off(context)) { val l = asking; asking = emptyList(); install(context, l, toast, asked = true) }
         if (System.currentTimeMillis() - lastCheckTime(context) > 15 * 60_000L) check(context, force = false)
     }
 }
@@ -227,6 +235,7 @@ fun AppHub(startTab: String?) {
     }
     LaunchedEffect(Unit) {
         loadReport()
+        PlayProtect.load(context)
         if (!Hub.started) {
             Hub.started = true
             Hub.releases = SUITE_ENTRIES.mapNotNull { e -> cachedRelease(context, e.pkg)?.let { e.pkg to it } }.toMap()
@@ -314,11 +323,11 @@ fun AppHub(startTab: String?) {
                     icon = WonderIcons.BatteryFull, tint = Color(0xFF7A7F87), chevron = true,
                     onClick = { openBatterySettings(context) })
                 PanelDivider()
-                ListRow("Stop the “Scan app” prompts", subtitle = "Those come from Google Play Protect, not Android. Switch off “Scan apps with Play Protect” and Update all needs one tap. (Android may still ask once per app, the first time Apphub updates it.)",
-                    icon = WonderIcons.Shield, tint = Color(0xFFE39A12), chevron = true, onClick = {
-                        context.launchSafely(android.content.Intent().setClassName("com.google.android.gms", "com.google.android.gms.security.settings.VerifyAppsSettingsActivity").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) {
-                            context.launchSafely(android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) {} }
-                    })
+                ListRow("Pause the “Scan app” questions", subtitle = "They come from Google Play Protect, and only you can pause them. Switch it on again after updating", icon = WonderIcons.Shield, tint = Color(0xFFE39A12), chevron = true,
+                    onClick = { PlayProtect.setRemind(context, true); PlayProtect.open(context) })
+                PanelDivider()
+                var askProtect by remember { mutableStateOf(PlayProtect.ask(context)) }
+                SwitchRow("Offer that before updates", askProtect, { askProtect = it; PlayProtect.setAsk(context, it) }, icon = WonderIcons.Shield, tint = Color(0xFF7A7F87))
             }
         }
     ) {
@@ -329,6 +338,7 @@ fun AppHub(startTab: String?) {
             else -> SuiteTab { detail = it.pkg }
         }
     }
+    if (Hub.asking.isNotEmpty()) ProtectDialog(Hub.asking, onUpdate = { val l = Hub.asking; Hub.asking = emptyList(); Hub.install(context, l, { toastRef(it) }, asked = true) }, onDismiss = { Hub.asking = emptyList() })
     when (val n = Hub.notice) {
         null -> {}
         "install-permission" -> WonderDialog(onDismissRequest = { Hub.notice = null }, title = { Text("Allow App Hub to install apps") }, text = {
@@ -498,6 +508,7 @@ private fun UpdatesTab(updates: List<SuiteEntry>, open: (SuiteEntry) -> Unit) {
         item {
             StatusLine()
             Spacer(Modifier.height(12.dp))
+            if (PlayProtect.remind && Hub.jobs.isEmpty() && Hub.asking.isEmpty()) { ProtectReminder(); Spacer(Modifier.height(12.dp)) }
         }
         if (updates.isEmpty()) item {
             Panel {
@@ -531,7 +542,7 @@ private fun UpdatesTab(updates: List<SuiteEntry>, open: (SuiteEntry) -> Unit) {
                     }
                 }
             }
-            item { Text("Android asks you to confirm each install. App Hub waits for you, then opens the next one.", Modifier.padding(6.dp, 8.dp),
+            item { Text("Updates go in one after another. Android asks the first time App Hub updates an app; Play Protect may ask to scan each new version, unless you pause it.", Modifier.padding(6.dp, 8.dp),
                 style = MaterialTheme.typography.bodySmall, color = p.secondaryText) }
         }
         if (Hub.failures.isNotEmpty() && !Hub.checking) {
