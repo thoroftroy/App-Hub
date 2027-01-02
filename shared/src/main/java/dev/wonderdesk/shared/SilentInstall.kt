@@ -33,6 +33,16 @@ object SilentInstall {
      */
     fun install(c: Context, file: File, label: String, foreground: Boolean, onResult: (Result) -> Unit) {
         val app = c.applicationContext
+        // Through Shizuku when it is running and allowed; if it can't be used, the normal way.
+        Thread {
+            val r = runCatching { ShizukuInstall.install(app, file, label) }.getOrNull()
+            if (r != null) main.post { onResult(r) }
+            // Android may refuse before there is a session at all, for instance when installing is switched off for this user.
+            else runCatching { session(app, file, label, foreground, onResult) }.onFailure { e -> main.post { onResult(Result(false, "$label: ${e.message ?: "couldn't start the install"}")) } }
+        }.apply { name = "install" }.start()
+    }
+
+    private fun session(app: Context, file: File, label: String, foreground: Boolean, onResult: (Result) -> Unit) {
         val pi = app.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
@@ -49,7 +59,7 @@ object SilentInstall {
             }
         } catch (e: Exception) {
             waiting.remove(id); runCatching { pi.abandonSession(id) }
-            onResult(Result(false, e.message ?: "Couldn't start the install"))
+            main.post { onResult(Result(false, e.message ?: "Couldn't start the install")) }
         }
     }
 

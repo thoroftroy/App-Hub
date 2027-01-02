@@ -54,11 +54,15 @@ fun ProtectDialog(entries: List<SuiteEntry>, onUpdate: () -> Unit, onDismiss: ()
     val context = LocalContext.current
     var been by remember { mutableStateOf(false) }
     var ask by remember { mutableStateOf(PlayProtect.ask(context)) }
+    val shizuku by rememberShizuku()
+    var guide by remember { mutableStateOf(false) }
+    if (guide) { ShizukuDialog { guide = false; if (ShizukuInstall.state(context) == ShizukuInstall.State.READY) onUpdate() }; return }
     WonderDialog(onDismissRequest = onDismiss, title = { Text(if (been) "Ready to update" else if (entries.size == 1) "Play Protect may ask to scan it" else "Play Protect may ask ${entries.size} times") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(if (been) "If you paused Play Protect, the updates go in without its questions. App Hub reminds you to switch it on again afterwards."
-                else "Google scans every new version of an app that isn't from the Play Store. To stop the questions, pause or switch off scanning in Play Protect. On some phones that is behind the gear at the top.")
-            if (!been) Text("Meanwhile no other app is scanned either, so switch it on again after the updates.", style = MaterialTheme.typography.bodySmall, color = wonderPalette().secondaryText)
+                else "Google checks each new version of apps from outside the Play Store. You can pause that in Play Protect, on some phones behind the gear at the top.")
+            if (!been) Text("No other app is scanned meanwhile, so switch it on again afterwards.", style = MaterialTheme.typography.bodySmall, color = wonderPalette().secondaryText)
+            if (!been) ListRow(if (shizuku == ShizukuInstall.State.STOPPED) "Start Shizuku instead" else "Use Shizuku instead", subtitle = "Play Protect can stay on", icon = WonderIcons.Shield, tint = Color(0xFF3F51B5), chevron = true, onClick = { guide = true })
             SwitchRow("Show this before updates", ask, { ask = it; PlayProtect.setAsk(context, it) })
         }
     }, confirmButton = { TextButton(onClick = { if (been) onUpdate() else { been = true; PlayProtect.setRemind(context, true); PlayProtect.open(context) } }) { Text(if (been) "Update now" else "Open Play Protect") } },

@@ -1,5 +1,11 @@
 # Wonderdesk Apphub changelog
 
+## v0.11.0
+
+- **Update without questions, through Shizuku.** Shizuku is a free app that lets apps you choose work with the rights of ADB, without root. Set it up once (Settings has the three steps) and App Hub hands updates straight to Android, in the foreground and in the background
+- When Shizuku isn't running, for instance after a restart, App Hub installs the normal way and offers to start it
+- If Android refuses an update, App Hub says why instead of trying another way
+
 ## v0.10.0
 
 - **Fewer “Scan app” questions while updating.** They come from Google Play Protect, once for every new version of every app, and only you can pause them. Before a round of updates App Hub now offers to open the right page first, then updates everything in one go, and reminds you afterwards to switch Play Protect on again

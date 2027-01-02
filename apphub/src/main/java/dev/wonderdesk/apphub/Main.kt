@@ -136,7 +136,7 @@ object Hub {
         val todo = entries.filter { jobs[it.pkg] == null }
         if (todo.isEmpty()) return
         // Not again while a round is going on, and not right after you paused it.
-        if (!asked && jobs.isEmpty() && !PlayProtect.remind && PlayProtect.ask(context) && PlayProtect.present(context) && !PlayProtect.off(context)) { asking = todo; return }
+        if (!asked && jobs.isEmpty() && !PlayProtect.remind && PlayProtect.ask(context) && PlayProtect.present(context) && !PlayProtect.off(context) && ShizukuInstall.state(context) != ShizukuInstall.State.READY) { asking = todo; return }
         todo.forEach { jobs[it.pkg] = Job.Waiting }
         scope.launch {
             for (e in todo) {
@@ -322,6 +322,8 @@ fun AppHub(startTab: String?) {
                 ListRow("Let checks run in the background", subtitle = if (isBatteryExempt(context)) "Allowed. Checks keep running after a restart" else "Needed so checks keep running after a restart",
                     icon = WonderIcons.BatteryFull, tint = Color(0xFF7A7F87), chevron = true,
                     onClick = { openBatterySettings(context) })
+                PanelDivider()
+                ShizukuRow()
                 PanelDivider()
                 ListRow("Pause the “Scan app” questions", subtitle = "They come from Google Play Protect, and only you can pause them. Switch it on again after updating", icon = WonderIcons.Shield, tint = Color(0xFFE39A12), chevron = true,
                     onClick = { PlayProtect.setRemind(context, true); PlayProtect.open(context) })

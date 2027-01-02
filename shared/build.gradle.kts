@@ -19,6 +19,9 @@ dependencies {
     api("androidx.media3:media3-exoplayer:1.4.1")
     api("androidx.media3:media3-session:1.4.1")
     api("androidx.media3:media3-ui:1.4.1")
+    // Talks to Shizuku, for installs with the rights of ADB.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
